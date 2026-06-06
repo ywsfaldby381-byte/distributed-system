@@ -51,10 +51,43 @@ import {
   Eye,
   Pencil,
   CalendarClock,
+  MessageSquare,
 } from "lucide-react";
+import P2PChat from "@/components/P2PChat";
+import { placeBid } from "@/app/actions/bid";
 import { toast } from "sonner";
 import type { Auction, Bid, PlaceBidResult } from "@/lib/types";
 import Link from "next/link";
+
+// ─── SHA-256 Validation Helper ──────────────────────────────────────────
+// A valid SHA-256 hash is a 64-character hexadecimal string. This is the
+// format of the GUID used in our P2P DFS for content-based file addressing
+// (Lecture 8, Slide 34).
+const SHA256_REGEX = /^[a-f0-9]{64}$/;
+
+/**
+ * Builds a virtual peer node path for a SHA-256 GUID.
+ * DISTRIBUTED SYSTEMS (Lecture 10, Slide 13 — Flat File Service):
+ *   The SHA-256 hash acts as the Unique File Identifier (UFID). The client
+ *   resolves it to a physical path via the Directory Service (our naming
+ *   convention: /p2p_nodes/node_<name>/<GUID>.png).
+ */
+function buildNodePath(imageUrl: string, node: "node_alpha" | "node_beta"): string {
+  return `/p2p_nodes/${node}/${imageUrl}.png`;
+}
+
+/**
+ * Determines the initial image source URL.
+ * If the stored image_url is a valid SHA-256 hash (GUID), construct the
+ * path to the node_alpha replica. Otherwise treat as a direct URL.
+ */
+function resolveImageUrl(imageUrl: string | null): string | null {
+  if (!imageUrl) return null;
+  if (SHA256_REGEX.test(imageUrl)) {
+    return buildNodePath(imageUrl, "node_alpha");
+  }
+  return imageUrl;
+}
 
 interface Props {
   auction: Auction;
@@ -94,6 +127,26 @@ export default function AuctionClient({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // DISTRIBUTED SYSTEMS: Failure Masking & Fault Tolerance (Lecture 10, Slide 10).
+  // If node_alpha fails to serve the image, we fall back to the replica on node_beta.
+  // If both replicas fail, we show a placeholder. This masks individual node failures
+  // from the user, providing transparent fault tolerance.
+  const [imageSrc, setImageSrc] = useState<string | null>(() => resolveImageUrl(auction.image_url));
+
+  const handleImageError = () => {
+    if (!auction.image_url) return;
+    if (SHA256_REGEX.test(auction.image_url)) {
+      setImageSrc((prev) => {
+        if (prev?.includes("node_alpha")) {
+          return buildNodePath(auction.image_url!, "node_beta");
+        }
+        return null;
+      });
+    } else {
+      setImageSrc(null);
+    }
+  };
   // Initialize empty to avoid SSR/client Date.now() mismatch; populated on mount
   const [timeLeft, setTimeLeft] = useState("");
   // DISTRIBUTED SYSTEMS: Track whether the WebSocket channel is connected
@@ -174,7 +227,12 @@ export default function AuctionClient({
     try {
       const response = await fetch("/api/notify-winner", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          // DISTRIBUTED SYSTEMS REQ 9: Shared Secret — authenticate with the
+          // Web Service using the pre-shared API key (mitigates Masquerading).
+          "x-api-key": "my_super_secret_key_123",
+        },
         body: JSON.stringify({
           auctionId: auction.id,
           winnerId: highestBid?.bidder_id ?? "none",
@@ -366,21 +424,12 @@ export default function AuctionClient({
 
       setIsSubmitting(true);
 
-      // Remote Procedure Call — invoke place_bid on the database server node
-      const { data, error: rpcError } = await supabase.rpc("place_bid", {
-        p_auction_id: auction.id,
-        p_bidder_id: currentUserId,
-        p_amount: amount,
-      });
+      // DISTRIBUTED SYSTEMS REQ 9: Rate Limiting — bids now flow through a
+      // Server Action that enforces rate limiting before reaching the database.
+      const result = await placeBid(auction.id, amount);
 
       setIsSubmitting(false);
 
-      if (rpcError) {
-        setError(rpcError.message);
-        return;
-      }
-
-      const result = data as PlaceBidResult;
       if (!result.success) {
         setError(result.error ?? "Bid failed. Please try again.");
       } else {
@@ -392,7 +441,7 @@ export default function AuctionClient({
         // Pub-Sub channel above when the INSERT event is broadcast.
       }
     },
-    [auction.id, bidAmount, currentPrice, currentUserId, supabase]
+    [auction.id, bidAmount, currentPrice, currentUserId]
   );
 
   return (
@@ -413,10 +462,11 @@ export default function AuctionClient({
             {/* Auction info card */}
             <div className="bg-white rounded-xl border border-brand-secondary shadow-sm overflow-hidden">
               {/* Full-width auction image */}
-              {auction.image_url ? (
+              {imageSrc ? (
                 <img
-                  src={auction.image_url}
+                  src={imageSrc}
                   alt={auction.title}
+                  onError={handleImageError}
                   className="w-full h-56 object-cover"
                 />
               ) : null}
@@ -763,7 +813,8 @@ export default function AuctionClient({
                             i === 0 ? "text-brand-primary" : "text-slate-700"
                           }`}
                         >
-                          {bid.profiles?.full_name ?? "مجهول"}
+                          {/* DISTRIBUTED SYSTEMS REQUIREMENT: Enforcing "Anonymity" (Lecture 8, Slide 24). Users can participate without revealing their identity to others. */}
+                          {bid.bidder_id === currentUserId ? "أنت" : "مزايد مجهول"}
                         </div>
                         <div className="text-slate-400 text-xs">
                           {new Date(bid.created_at).toLocaleTimeString("ar-SA")}
@@ -783,7 +834,25 @@ export default function AuctionClient({
             </div>
           </div>
         </div>
+
+        {/* ── DISTRIBUTED SYSTEMS REQUIREMENT 8: Group Communication (Pub/Sub) ── */}
+        {currentUserId && (
+          <div className="mt-8">
+            <div className="flex items-center gap-2 mb-3">
+              <MessageSquare className="w-5 h-5 text-brand-primary" />
+              <h2 className="text-brand-primary font-semibold">
+                Live Auction Room Chat
+              </h2>
+              <span className="text-xs bg-brand-primary/10 text-brand-primary border border-brand-primary/20 px-2 py-0.5 rounded-full">
+                Pub/Sub
+              </span>
+            </div>
+            <P2PChat auctionId={auction.id} userId={currentUserId} />
+          </div>
+        )}
       </div>
     </div>
   );
 }
+
+

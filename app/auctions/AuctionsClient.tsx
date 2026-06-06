@@ -10,14 +10,53 @@
  *     • UPDATE  → price change or status change; ended auctions are removed from the
  *                 list for all viewers without a page refresh.
  *   No polling — pure push-based event delivery through the message broker.
+ *
+ * DISTRIBUTED SYSTEMS REQUIREMENT 10: DFS Image Resolution
+ *   If an auction's image_url is a valid SHA-256 hash (64-character hex string),
+ *   it is treated as a GUID from our local P2P DFS. The image is rendered from
+ *   the local virtual peer node path: /p2p_nodes/node_alpha/<GUID>.png
+ *   (Lecture 8, Slide 34 & Lecture 10, Slide 11).
  */
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import Link from "next/link";
 import { Clock, TrendingUp, ArrowLeft, Gavel, SlidersHorizontal, BellOff } from "lucide-react";
 import { toast } from "sonner";
 import type { Auction, Category } from "@/lib/types";
+
+// ─── SHA-256 Validation Helper ──────────────────────────────────────────
+const SHA256_REGEX = /^[a-f0-9]{64}$/;
+
+// ─── Fault Tolerant DFS Image Component ─────────────────────────────────
+// DISTRIBUTED SYSTEMS: Failure Masking & Fault Tolerance (Lecture 10, Slide 10).
+// If node_alpha fails to serve the image, we seamlessly fall back to the
+// replica on node_beta. If both replicas fail, we render a placeholder.
+// This masks individual node failures from the user.
+function FaultTolerantImage({ guid, title, className }: { guid: string; title: string; className: string }) {
+  const [src, setSrc] = useState<string>(`/p2p_nodes/node_alpha/${guid}.png`);
+
+  const handleError = useCallback(() => {
+    setSrc((prev) => {
+      if (prev.includes("node_alpha")) {
+        return `/p2p_nodes/node_beta/${guid}.png`;
+      }
+      // Both nodes failed — set to an empty string to trigger fallback
+      return "";
+    });
+  }, [guid]);
+
+  if (!src) return null;
+
+  return (
+    <img
+      src={src}
+      alt={title}
+      onError={handleError}
+      className={className}
+    />
+  );
+}
 
 interface Props {
   initialAuctions: Auction[];
@@ -230,8 +269,14 @@ export default function AuctionsClient({
                 key={auction.id}
                 className="bg-white rounded-xl border border-brand-secondary hover:border-brand-primary/60 hover:shadow-md transition-all duration-200 overflow-hidden flex flex-col"
               >
-                {/* Auction image */}
-                {auction.image_url ? (
+                {/* Auction image — DFS Fault Tolerant (Lecture 10, Slide 10) */}
+                {auction.image_url && SHA256_REGEX.test(auction.image_url) ? (
+                  <FaultTolerantImage
+                    guid={auction.image_url}
+                    title={auction.title}
+                    className="w-full h-44 object-cover"
+                  />
+                ) : auction.image_url ? (
                   <img
                     src={auction.image_url}
                     alt={auction.title}

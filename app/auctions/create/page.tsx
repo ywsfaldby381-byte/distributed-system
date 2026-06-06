@@ -6,6 +6,45 @@
  * Authenticated users fill in auction details and submit a form that
  * inserts a new row into the `auctions` table via the Supabase browser
  * client, then redirects to the new auction's detail page.
+ *
+ * =============================================================================
+ * DISTRIBUTED SYSTEMS REQUIREMENT 10: Distributed File System (DFS)
+ *
+ * This page demonstrates a LOCAL Peer-to-Peer Distributed File System (DFS)
+ * emulator for auction images. It replaces the external Pinata/IPFS/Supabase
+ * Storage dependency with an entirely local solution:
+ *
+ *   1. P2P DFS UPLOAD API (Local)
+ *      The image is sent to `/api/p2p-dfs/upload` which:
+ *        a) Generates a real SHA-256 hash (cryptographic GUID) of the file
+ *           buffer using Node.js native `crypto` (Lecture 8, Slide 34).
+ *        b) Creates two virtual "Peer Node" directories:
+ *           `public/p2p_nodes/node_alpha/` and `public/p2p_nodes/node_beta/`.
+ *        c) Replicates the image file as `<GUID>.png` in BOTH directories
+ *           for fault tolerance (Lecture 8, Slide 31 & Lecture 10, Slide 9).
+ *
+ *   2. CRYPTOGRAPHIC GUID (Lecture 8, Slide 34)
+ *      The SHA-256 hash serves as the file's Globally Unique Identifier.
+ *      Because the hash is content-derived, identical files produce identical
+ *      GUIDs, enabling automatic deduplication. Any tampering with the file
+ *      would produce a completely different hash, providing integrity
+ *      verification.
+ *
+ *   3. REPLICATION (Lecture 8, Slide 31 & Lecture 10, Slide 9)
+ *      Writing to both virtual P2P nodes ensures availability even if one
+ *      peer fails. In a real P2P DFS, the replication factor determines
+ *      resilience; here we demonstrate factor = 2 (one copy per node).
+ *
+ * Architecture:
+ *   Client ──(upload file)──→ /api/p2p-dfs/upload ──→ SHA-256 Hash (GUID)
+ *                              ├── node_alpha/<GUID>.png  (Replica 1)
+ *                              └── node_beta/<GUID>.png   (Replica 2)
+ *
+ * Benefits demonstrated:
+ *   • CONTENT-ADDRESSABLE STORAGE — identifier derived from content
+ *   • FAULT TOLERANCE — data survives individual node failure
+ *   • NO EXTERNAL DEPENDENCIES — everything runs locally
+ * =============================================================================
  */
 
 import { useState, useTransition, useEffect } from "react";
@@ -85,22 +124,35 @@ export default function CreateAuctionPage() {
         return;
       }
 
-      // Upload image to Supabase Storage if provided
+      // ── DISTRIBUTED SYSTEMS REQUIREMENT 10: P2P DFS Operations ──────
+      //
+      // Instead of uploading to an external service (Pinata/Supabase Storage),
+      // we send the image file to our local P2P DFS API route which:
+      //
+      // 1. Reads the file buffer and generates a SHA-256 cryptographic GUID
+      //    (Lecture 8, Slide 34).
+      // 2. Saves the file as `<GUID>.png` in both virtual peer node directories
+      //    (node_alpha and node_beta) for replication and fault tolerance
+      //    (Lecture 8, Slide 31 & Lecture 10, Slide 9).
+      // 3. Returns the GUID which we store in the database as the image
+      //    identifier. The client later resolves this to a local path via
+      //    `/p2p_nodes/node_alpha/<GUID>.png`.
+      // ───────────────────────────────────────────────────────────────
       let imageUrl: string | null = null;
       if (imageFile) {
-        const ext = imageFile.name.split(".").pop();
-        const filePath = `${user.id}/${Date.now()}.${ext}`;
-        const { error: uploadError } = await supabase.storage
-          .from("auction_images")
-          .upload(filePath, imageFile, { upsert: false });
-        if (uploadError) {
-          setError(`فشل رفع الصورة: ${uploadError.message}`);
+        const formData = new FormData();
+        formData.append("file", imageFile);
+        const res = await fetch("/api/p2p-dfs/upload", {
+          method: "POST",
+          body: formData,
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+          setError(`فشل رفع الصورة: ${result.error || "خطأ غير معروف"}`);
           return;
         }
-        const { data: urlData } = supabase.storage
-          .from("auction_images")
-          .getPublicUrl(filePath);
-        imageUrl = urlData.publicUrl;
+        // Store the SHA-256 GUID in the image_url column
+        imageUrl = result.guid;
       }
 
       const { data, error: insertError } = await supabase

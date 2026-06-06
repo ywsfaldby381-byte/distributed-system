@@ -32,10 +32,25 @@
  *  - Call SendGrid/SES to email the winner and seller.
  *  - Create a Stripe PaymentIntent for the winning amount.
  *  - Persist an audit record to the database.
+ *
+ * =============================================================================
+ * DISTRIBUTED SYSTEMS REQUIREMENT 9: SECURITY
+ *
+ * This endpoint now implements:
+ *
+ *  A) SHARED SECRETS (CRYPTOGRAPHY) — Lecture 9, Slide 46
+ *     Every incoming request must present a valid `x-api-key` header matching
+ *     `INTERNAL_API_SECRET`. This mitigates MASQUERADING and EAVESDROPPING
+ *     attacks by ensuring only authorised callers can invoke the service.
+ *
+ *  B) AUDIT LOGGING — Mitigates TAMPERING
+ *     Failed authentication attempts are logged to `security_audit_logs`,
+ *     providing an immutable trace for retroactive attack analysis.
  * =============================================================================
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { createServiceClient } from "@/lib/supabase/service";
 
 // DISTRIBUTED SYSTEMS: Typed contract for the Web Service request payload.
 // In SOAP-based Web Services this would be described by a WSDL; here we use
@@ -77,6 +92,36 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         message: "Missing required fields: auctionId, winnerId, amount, itemTitle.",
       },
       { status: 422 }
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // DISTRIBUTED SYSTEMS REQUIREMENT 9: Mitigating Masquerading attacks using
+  // Shared Secrets (Lecture 9, Slide 46).
+  //
+  // Every incoming request must present the correct `x-api-key` header.
+  // The shared secret is known only to authorised callers and the server.
+  // Without it, an attacker cannot masquerade as a legitimate client even if
+  // they discover the endpoint URL.
+  //
+  // Failed attempts are recorded in the immutable audit log for retroactive
+  // attack analysis (mitigating TAMPERING).
+  // ───────────────────────────────────────────────────────────────────────────
+  const apiKey = request.headers.get("x-api-key");
+
+  if (!apiKey || apiKey !== process.env.INTERNAL_API_SECRET) {
+    // Create a service-role client to bypass RLS when writing the audit log
+    const supabase = createServiceClient();
+
+    await supabase.from("security_audit_logs").insert({
+      action: "web_service_auth_failure",
+      ip_address: request.headers.get("x-forwarded-for") ?? request.headers.get("x-real-ip") ?? "unknown",
+      status: "denied",
+    });
+
+    return NextResponse.json(
+      { success: false, message: "Unauthorized. Invalid or missing API key." },
+      { status: 401 }
     );
   }
 

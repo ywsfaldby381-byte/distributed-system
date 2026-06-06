@@ -6,7 +6,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
-import { Gavel, Plus, Bell, User } from "lucide-react";
+import { Gavel, Plus, Bell, User, Image as ImageIcon } from "lucide-react";
 import LogoutButton from "./LogoutButton";
 
 export default async function Navbar() {
@@ -37,6 +37,13 @@ export default async function Navbar() {
             className="text-white/80 hover:text-white text-sm transition-colors"
           >
             المزادات
+          </Link>
+          <Link
+            href="/gallery"
+            className="text-white/80 hover:text-white text-sm transition-colors flex items-center gap-1"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            معرض الصور
           </Link>
 
           {user && (
